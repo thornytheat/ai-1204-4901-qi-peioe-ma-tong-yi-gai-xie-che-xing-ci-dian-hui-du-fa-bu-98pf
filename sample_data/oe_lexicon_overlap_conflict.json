@@ -1,0 +1,30 @@
+{
+  "epoch_id": "EPOCH-VAG-2026Q2-CONFLICT",
+  "brand_scope": "VAG",
+  "channel": "garage_b2b",
+  "effective_from": "2026-05-15T00:00:00Z",
+  "effective_to": "2026-08-15T00:00:00Z",
+  "rollout_percent": 50,
+  "description": "故意与 2026Q1 和 2026Q3 生效窗重叠的冲突词典包（用于触发灰度生效窗重叠拦截）",
+  "oe_nodes": [
+    {"oe_code": "06J115403X", "tier": "OEM_CURRENT", "revision_date": "2026-05-10", "part_category": "OIL_FILTER"}
+  ],
+  "alias_edges": [
+    {"source_oe": "06H115561B", "target_oe": "06J115403X", "relation": "SUPERSEDED_BY", "confidence": 0.90}
+  ],
+  "fitment_rules": [
+    {
+      "rule_id": "FIT-VAG-CONFLICT-ALLOW",
+      "brand": "大众",
+      "series": "帕萨特",
+      "engine": "EA888",
+      "year_start": 2019,
+      "year_end": 2024,
+      "part_category": "OIL_FILTER",
+      "oe_code": "06J115403X",
+      "action": "ALLOW",
+      "priority": 50,
+      "base_logit": 2.5
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "dataset_name": "garage_queries_normal",
+  "channel": "garage_b2b",
+  "queries": [
+    {
+      "query_id": "Q-NORM-001",
+      "raw_query": "大众 帕萨特 2019款 EA888 06H-115-561B 机油滤芯",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": ["06J115403Q", "06H115561B", "06J115403C"]
+    },
+    {
+      "query_id": "Q-NORM-002",
+      "raw_query": "奥迪 A4L 2020-2022 前刹车片 8W0-698-151-AC",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": ["8W0698151AC", "8W0698151Q"]
+    },
+    {
+      "query_id": "Q-NORM-003",
+      "raw_query": "丰田 凯美瑞 2021款 A25A 机滤 90915-YZZN1",
+      "brand_scope": "TOYOTA",
+      "expected_relevant_oe": ["90915YZZN1", "9091510009"]
+    },
+    {
+      "query_id": "Q-NORM-004",
+      "raw_query": "大众 迈腾 2018款 EA211 火花塞 04E-905-612C",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": ["04E905612C", "04E905601B"]
+    },
+    {
+      "query_id": "Q-NORM-005",
+      "raw_query": "宝马 3系 2020款 B48 前制动片 3411-6889-570",
+      "brand_scope": "BMW",
+      "expected_relevant_oe": ["34116889570", "34116878876"]
+    }
+  ]
+}

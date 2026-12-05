@@ -1,0 +1,17 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-oe-rewriter"
+version = "0.1.0"
+description = "Automotive OE part-number synonym rewriter and vehicle lexicon canary release governance service"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+auto-oe-rewriter = "auto_oe_rewriter.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

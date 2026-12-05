@@ -1,0 +1,42 @@
+{
+  "dataset_name": "garage_queries_degraded",
+  "channel": "garage_b2b",
+  "queries": [
+    {
+      "query_id": "Q-DEG-001",
+      "raw_query": "大众🚗帕萨特　２０１９款\u200b ０６Ｈ－１１５－５６１Ｂ 机油格",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": ["06J115403Q", "06H115561B"],
+      "fault_tag": "fullwidth_emoji_zwsp_offset"
+    },
+    {
+      "query_id": "Q-DEG-002",
+      "raw_query": "火星探测车 ZZZ999 超导磁悬浮轴承 999-XXX-000",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": [],
+      "fault_tag": "ood_unknown_vehicle"
+    },
+    {
+      "query_id": "Q-DEG-003",
+      "raw_query": "大众 途观 2020款 EA888 06L-999-888Z 冷门试装件",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": [],
+      "fault_tag": "empty_catalog_hit"
+    },
+    {
+      "query_id": "Q-DEG-004",
+      "raw_query": "奥迪 A6L 2019款 EA888 06H—115—561 机滤 机滤",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": ["06J115403Q"],
+      "extreme_raw_logits": [1250.0, -980.0, 420.0],
+      "fault_tag": "extreme_logits_and_duplicate_term"
+    },
+    {
+      "query_id": "Q-DEG-005",
+      "raw_query": "   \u200b\t  ---  ",
+      "brand_scope": "VAG",
+      "expected_relevant_oe": [],
+      "fault_tag": "blank_punctuation_only"
+    }
+  ]
+}

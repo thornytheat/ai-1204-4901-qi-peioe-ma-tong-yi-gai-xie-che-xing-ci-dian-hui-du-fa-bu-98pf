@@ -1,0 +1,18 @@
+services:
+  auto-oe-rewriter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${OE_HOST_PORT:-18201}:8000"
+    environment:
+      OE_REWRITER_HOST: "0.0.0.0"
+      OE_REWRITER_PORT: "8000"
+      OE_REWRITER_DB: "/app/data/oe_rewriter.sqlite3"
+      OE_REWRITER_POLICY: "/app/configs/oe_rewrite_policy.json"
+    volumes:
+      - oe_rewriter_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  oe_rewriter_data:

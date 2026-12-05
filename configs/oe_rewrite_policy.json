@@ -1,0 +1,103 @@
+{
+  "policy_version": "2026.12-oe-r1",
+  "lexer": {
+    "known_brands": [
+      "大众",
+      "奥迪",
+      "丰田",
+      "本田",
+      "宝马",
+      "奔驰",
+      "别克",
+      "日产",
+      "沃尔沃",
+      "斯柯达"
+    ],
+    "known_series": [
+      "帕萨特",
+      "迈腾",
+      "途观",
+      "高尔夫",
+      "朗逸",
+      "A4L",
+      "A6L",
+      "Q5L",
+      "凯美瑞",
+      "卡罗拉",
+      "RAV4",
+      "雅阁",
+      "思域",
+      "CR-V",
+      "3系",
+      "5系",
+      "C级",
+      "E级",
+      "君威",
+      "轩逸"
+    ],
+    "known_engines": [
+      "EA888",
+      "EA211",
+      "EA839",
+      "B48",
+      "N20",
+      "M274",
+      "M264",
+      "A25A",
+      "2AR",
+      "L15B",
+      "K24",
+      "MR20"
+    ],
+    "known_positions": [
+      "前",
+      "后",
+      "左前",
+      "右前",
+      "左后",
+      "右后",
+      "上",
+      "下",
+      "进气",
+      "排气"
+    ],
+    "known_part_categories": {
+      "机滤": "OIL_FILTER",
+      "机油滤芯": "OIL_FILTER",
+      "机油格": "OIL_FILTER",
+      "刹车片": "BRAKE_PAD",
+      "制动片": "BRAKE_PAD",
+      "前片": "BRAKE_PAD",
+      "火花塞": "SPARK_PLUG",
+      "空气滤芯": "AIR_FILTER",
+      "空滤": "AIR_FILTER",
+      "空调滤芯": "CABIN_FILTER",
+      "水泵": "WATER_PUMP",
+      "皮带": "DRIVE_BELT",
+      "节温器": "THERMOSTAT",
+      "氧传感器": "O2_SENSOR",
+      "减震器": "SHOCK_ABSORBER"
+    }
+  },
+  "qualifier": {
+    "calibration_temperature": 1.65,
+    "abstain_confidence_threshold": 0.42,
+    "ood_score_threshold": 0.62,
+    "prior_shrinkage": 0.15,
+    "conflict_deny_wins": true
+  },
+  "beam_planner": {
+    "beam_width": 4,
+    "max_steps": 4,
+    "length_penalty_alpha": 0.72,
+    "no_repeat_ngram_size": 2,
+    "max_candidates": 6
+  },
+  "compiler": {
+    "cache_max_entries": 256,
+    "max_clause_terms": 12,
+    "min_score_clamp": -50.0,
+    "max_score_clamp": 50.0,
+    "default_top_k": 5
+  }
+}
