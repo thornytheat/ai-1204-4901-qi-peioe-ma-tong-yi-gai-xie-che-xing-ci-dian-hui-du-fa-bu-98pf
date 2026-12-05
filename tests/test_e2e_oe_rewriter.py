@@ -1,4 +1,4 @@
-"""End-to-end integration tests covering full M1..M7 pipeline, CLI commands, and HTTP dispatch."""
+"""End-to-end integration tests covering full M1..M8 pipeline, CLI commands, and HTTP dispatch."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from auto_oe_rewriter.cli import (
     main as cli_main,
     run_degraded_scenario,
     run_demo_scenario,
+    run_rollout_scenario,
 )
 
 
@@ -58,6 +59,112 @@ class TestE2eOeRewriter(unittest.TestCase):
 
         # Blank/punctuation-only query abstains safely.
         self.assertEqual(by_tag["blank_punctuation_only"]["decision_status"], "ABSTAIN_EMPTY")
+
+    def test_e2e_rollout_store_routing_monotonic_ramp_and_coverage_gaps(self) -> None:
+        result = run_rollout_scenario(store_count=40)
+        self.assertEqual(result["mode"], "rollout")
+        # Deterministic 30% band: stores partition into exactly one version each.
+        self.assertEqual(
+            result["store_preview_30pct"]["canary_store_count"]
+            + result["store_preview_30pct"]["baseline_store_count"],
+            40,
+        )
+        # Ramp 30 -> 60 holds every previously canary store on the new version.
+        self.assertTrue(result["monotonic_hold_after_ramp"])
+        self.assertTrue(result["downward_ramp_guard"]["blocked"])
+        # Repeated and concurrent queries from one store hit one single epoch.
+        self.assertTrue(result["single_version_repeat"]["stable"])
+        self.assertTrue(result["concurrent_single_version"])
+        self.assertEqual(len(result["concurrent_query_epochs"]), 1)
+        # Each routed receipt carries explicit BASELINE/CANARY version evidence.
+        decisions = {item["decision"] for item in result["routed_receipts"]}
+        self.assertEqual(decisions, {"BASELINE", "CANARY"})
+        # Reconciliation only counts dual-run queries; the canary-only query is a flagged gap.
+        coverage = result["reconciliation"]["coverage"]
+        self.assertGreaterEqual(coverage["comparable_query_count"], 1)
+        self.assertEqual(coverage["canary_only_count"], 1)
+        self.assertFalse(coverage["coverage_sufficient"])
+        self.assertGreaterEqual(result["reconciliation"]["changed_oe_count"], 1)
+
+    def test_http_rollout_preview_rewrite_and_reconcile_coverage(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="api_rollout_") as tmpdir:
+            app = OeRewriterApp(db_path=Path(tmpdir) / "rollout.sqlite3")
+            try:
+                v1 = json.loads((SAMPLE_DATA_DIR / "oe_lexicon_v1_baseline.json").read_text(encoding="utf-8"))
+                co = json.loads(
+                    (SAMPLE_DATA_DIR / "oe_lexicon_v2_coexist_canary.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(app.dispatch("POST", "/api/epochs/publish", v1)[0], 201)
+                self.assertEqual(app.dispatch("POST", "/api/epochs/publish", co)[0], 201)
+
+                stores = [f"SH-{idx:04d}" for idx in range(1, 21)]
+                s_prev, b_prev = app.dispatch(
+                    "POST",
+                    "/api/rollout/preview",
+                    {"store_ids": stores, "brand_scope": "VAG"},
+                )
+                self.assertEqual(s_prev, 200)
+                self.assertEqual(len(b_prev["routes"]), 20)
+                canary_store = next(r["store_id"] for r in b_prev["routes"] if r["decision"] == "CANARY")
+                baseline_store = next(r["store_id"] for r in b_prev["routes"] if r["decision"] == "BASELINE")
+
+                query = "大众 帕萨特 2020款 EA888 06H-115-561B 机滤"
+                s_c, b_c = app.dispatch(
+                    "POST",
+                    "/api/rewrite",
+                    {"query_id": "Q-HTTP-C", "raw_query": query, "brand_scope": "VAG", "store_id": canary_store},
+                )
+                s_b, b_b = app.dispatch(
+                    "POST",
+                    "/api/rewrite",
+                    {"query_id": "Q-HTTP-B", "raw_query": query, "brand_scope": "VAG", "store_id": baseline_store},
+                )
+                self.assertEqual(s_c, 200)
+                self.assertEqual(s_b, 200)
+                self.assertEqual(b_c["route"]["decision"], "CANARY")
+                self.assertEqual(b_b["route"]["decision"], "BASELINE")
+                self.assertNotEqual(b_c["epoch"]["epoch_id"], b_b["epoch"]["epoch_id"])
+
+                # Missing store_id while a pair is live is rejected rather than silently defaulting.
+                s_bad, b_bad = app.dispatch(
+                    "POST", "/api/rewrite", {"query_id": "Q-HTTP-X", "raw_query": query, "brand_scope": "VAG"}
+                )
+                self.assertEqual(s_bad, 409)
+                self.assertIn("store_id", b_bad["error"])
+
+                s_rec, b_rec = app.dispatch(
+                    "POST",
+                    "/api/journal/reconcile",
+                    {
+                        "baseline_epoch_id": "EPOCH-VAG-2026Q1",
+                        "canary_epoch_id": "EPOCH-VAG-2026Q2-COEXIST",
+                        "min_dual_coverage_rate": 0.5,
+                    },
+                )
+                self.assertEqual(s_rec, 200)
+                recon = b_rec["reconciliation"]
+                self.assertEqual(recon["coverage"]["comparable_query_count"], 1)
+                self.assertEqual(recon["coverage"]["coverage_sufficient"], True)
+
+                # Downward ramp is a 400 with monotonicity explanation.
+                s_prom, b_prom = app.dispatch(
+                    "POST",
+                    "/api/epochs/promote",
+                    {"epoch_id": "EPOCH-VAG-2026Q2-COEXIST", "rollout_percent": 10},
+                )
+                self.assertEqual(s_prom, 400)
+                self.assertIn("monotonicity", b_prom["error"].lower())
+            finally:
+                app.close()
+
+    def test_cli_rollout_demo_emits_valid_json(self) -> None:
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            code = cli_main(["rollout-demo"])
+        self.assertEqual(code, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["mode"], "rollout")
+        self.assertIn("coverage", parsed["reconciliation"])
 
     def test_cli_demo_and_degraded_emit_valid_json(self) -> None:
         for subcmd in ("demo", "degraded"):

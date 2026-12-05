@@ -11,12 +11,14 @@ from auto_oe_rewriter.core import OeLedgerDB, compute_canonical_digest
 from auto_oe_rewriter.dict_epoch_gate.contracts import (
     ActiveLexiconSnapshot,
     EpochOverlapError,
+    EpochPairingError,
     EpochStatus,
     EpochTransitionRecord,
     EpochValidationError,
     LexiconEpochDraft,
     LexiconEpochRecord,
     OverlapConflictDetail,
+    RolloutMonotonicityError,
 )
 
 
@@ -82,7 +84,7 @@ def half_open_overlap(
 
 
 def compute_epoch_fingerprint(draft: LexiconEpochDraft) -> str:
-    """Compute stable cryptographic fingerprint bound to scope, window, and lexicon content."""
+    """Compute stable cryptographic fingerprint bound to scope, window, pairing, and lexicon content."""
     material = {
         "epoch_id": draft.epoch_id,
         "brand_scope": draft.brand_scope,
@@ -90,12 +92,15 @@ def compute_epoch_fingerprint(draft: LexiconEpochDraft) -> str:
         "effective_from": draft.effective_from,
         "effective_to": draft.effective_to,
         "rollout_percent": draft.rollout_percent,
+        "paired_epoch_id": draft.paired_epoch_id,
         "payload": draft.canonical_payload(),
     }
     return compute_canonical_digest(material, length=20)
 
 
 def _row_to_epoch(row: sqlite3.Row) -> LexiconEpochRecord:
+    keys = row.keys()
+    paired = row["paired_epoch_id"] if "paired_epoch_id" in keys else None
     return LexiconEpochRecord(
         epoch_id=str(row["epoch_id"]),
         brand_scope=str(row["brand_scope"]),
@@ -106,6 +111,7 @@ def _row_to_epoch(row: sqlite3.Row) -> LexiconEpochRecord:
         status=EpochStatus(str(row["status"])),
         epoch_fingerprint=str(row["epoch_fingerprint"]),
         description=str(row["description"]),
+        paired_epoch_id=(str(paired) if paired is not None else None),
         payload=json.loads(str(row["payload_json"])),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
@@ -155,6 +161,7 @@ class DictEpochGateEngine:
         start_dt: datetime,
         end_dt: datetime | None,
         exclude_epoch_id: str | None = None,
+        allow_overlap_epoch_ids: frozenset[str] | None = None,
     ) -> list[OverlapConflictDetail]:
         rows = conn.execute(
             """
@@ -169,6 +176,8 @@ class DictEpochGateEngine:
         for row in rows:
             existing_id = str(row["epoch_id"])
             if exclude_epoch_id and existing_id == exclude_epoch_id:
+                continue
+            if allow_overlap_epoch_ids and existing_id in allow_overlap_epoch_ids:
                 continue
             ex_start = parse_iso_utc(str(row["effective_from"]))
             ex_end = parse_iso_utc(str(row["effective_to"])) if row["effective_to"] else None
@@ -186,6 +195,59 @@ class DictEpochGateEngine:
                     )
                 )
         return conflicts
+
+    def _validate_canary_pairing(
+        self,
+        conn: sqlite3.Connection,
+        draft: LexiconEpochDraft,
+        start_dt: datetime,
+        end_dt: datetime | None,
+    ) -> None:
+        """Validate the explicit baseline pairing that authorizes coexistence windows (TRAP-57).
+
+        A canary may only overlap a single ACTIVE baseline it explicitly names; every other live
+        window overlap remains a hard EpochOverlapError. Only one live canary per scope/channel
+        is permitted so routing stays an unambiguous two-version decision.
+        """
+        if draft.rollout_percent == 100 and draft.paired_epoch_id is not None:
+            raise EpochPairingError("Only CANARY epochs (rollout_percent < 100) may declare paired_epoch_id")
+        if draft.paired_epoch_id is None:
+            return
+        if draft.paired_epoch_id == draft.epoch_id:
+            raise EpochPairingError("paired_epoch_id must reference a different baseline epoch")
+
+        baseline_row = conn.execute(
+            "SELECT * FROM lexicon_epochs WHERE epoch_id = ?",
+            (draft.paired_epoch_id,),
+        ).fetchone()
+        if baseline_row is None:
+            raise EpochPairingError(f"paired_epoch_id unknown: {draft.paired_epoch_id}")
+        baseline = _row_to_epoch(baseline_row)
+        if baseline.brand_scope != draft.brand_scope or baseline.channel != draft.channel:
+            raise EpochPairingError("paired baseline must share brand_scope and channel with the canary")
+        if baseline.status != EpochStatus.ACTIVE:
+            raise EpochPairingError(
+                f"paired baseline {baseline.epoch_id} must be ACTIVE, found {baseline.status.value}"
+            )
+
+        existing_canary = conn.execute(
+            """
+            SELECT epoch_id FROM lexicon_epochs
+            WHERE brand_scope = ? AND channel = ? AND status = ? AND epoch_id != ?
+            """,
+            (draft.brand_scope, draft.channel, EpochStatus.CANARY.value, draft.epoch_id),
+        ).fetchone()
+        if existing_canary is not None:
+            raise EpochPairingError(
+                f"scope already has live canary {str(existing_canary['epoch_id'])}; roll it back first"
+            )
+
+        base_start = parse_iso_utc(baseline.effective_from)
+        base_end = parse_iso_utc(baseline.effective_to) if baseline.effective_to else None
+        if half_open_overlap(start_dt, end_dt, base_start, base_end) is None:
+            raise EpochPairingError(
+                "paired_epoch_id must overlap the canary window; abutting time-sequenced epochs need no pairing"
+            )
 
     def _append_transition(
         self,
@@ -250,8 +312,15 @@ class DictEpochGateEngine:
                 raise EpochValidationError(f"Epoch already exists: {draft.epoch_id}")
 
             if activate:
+                self._validate_canary_pairing(conn, draft, start_dt, end_dt)
+                allow = frozenset({draft.paired_epoch_id}) if draft.paired_epoch_id else frozenset()
                 conflicts = self._find_window_conflicts(
-                    conn, draft.brand_scope, draft.channel, start_dt, end_dt
+                    conn,
+                    draft.brand_scope,
+                    draft.channel,
+                    start_dt,
+                    end_dt,
+                    allow_overlap_epoch_ids=allow,
                 )
                 if conflicts:
                     conflict_ids = ", ".join(c.conflicting_epoch_id for c in conflicts)
@@ -265,8 +334,8 @@ class DictEpochGateEngine:
                 INSERT INTO lexicon_epochs (
                     epoch_id, brand_scope, channel, effective_from, effective_to,
                     rollout_percent, status, epoch_fingerprint, description,
-                    payload_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    paired_epoch_id, payload_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     draft.epoch_id,
@@ -278,6 +347,7 @@ class DictEpochGateEngine:
                     target_status.value,
                     fingerprint,
                     draft.description,
+                    draft.paired_epoch_id,
                     payload_json,
                     now_ts,
                     now_ts,
@@ -313,10 +383,27 @@ class DictEpochGateEngine:
             new_rollout = current.rollout_percent if rollout_percent is None else int(rollout_percent)
             if not (1 <= new_rollout <= 100):
                 raise EpochValidationError("rollout_percent must be within [1, 100]")
+            if current.status == EpochStatus.CANARY and new_rollout < current.rollout_percent:
+                # TRAP-56: shrinking the canary band would move already-routed stores back to
+                # baseline and break the version-receipt promise; the only downward path is rollback.
+                raise RolloutMonotonicityError(
+                    f"rollout monotonicity violated: canary rollout_percent may only increase or hold: "
+                    f"current={current.rollout_percent} requested={new_rollout}; "
+                    f"use rollback_epoch to abandon the canary"
+                )
             start_dt = parse_iso_utc(current.effective_from)
             end_dt = parse_iso_utc(current.effective_to) if current.effective_to else None
+            # Promotion never widens the granted coexistence set; the paired baseline stays allowed.
             conflicts = self._find_window_conflicts(
-                conn, current.brand_scope, current.channel, start_dt, end_dt, exclude_epoch_id=epoch_id
+                conn,
+                current.brand_scope,
+                current.channel,
+                start_dt,
+                end_dt,
+                exclude_epoch_id=epoch_id,
+                allow_overlap_epoch_ids=(
+                    frozenset({current.paired_epoch_id}) if current.paired_epoch_id else frozenset()
+                ),
             )
             if conflicts:
                 conflict_ids = ", ".join(c.conflicting_epoch_id for c in conflicts)
@@ -325,6 +412,8 @@ class DictEpochGateEngine:
                     tuple(conflicts),
                 )
             new_status = EpochStatus.ACTIVE if new_rollout == 100 else EpochStatus.CANARY
+            # Reaching 100% completes the canary: the pairing dissolves and the epoch stands alone.
+            new_paired_id = None if new_rollout == 100 else current.paired_epoch_id
             new_fp = compute_canonical_digest(
                 {
                     "epoch_id": current.epoch_id,
@@ -333,6 +422,7 @@ class DictEpochGateEngine:
                     "effective_from": current.effective_from,
                     "effective_to": current.effective_to,
                     "rollout_percent": new_rollout,
+                    "paired_epoch_id": new_paired_id,
                     "payload": current.payload,
                 },
                 length=20,
@@ -340,10 +430,11 @@ class DictEpochGateEngine:
             conn.execute(
                 """
                 UPDATE lexicon_epochs
-                SET status = ?, rollout_percent = ?, epoch_fingerprint = ?, updated_at = ?
+                SET status = ?, rollout_percent = ?, epoch_fingerprint = ?,
+                    paired_epoch_id = ?, updated_at = ?
                 WHERE epoch_id = ?
                 """,
-                (new_status.value, new_rollout, new_fp, now_ts, epoch_id),
+                (new_status.value, new_rollout, new_fp, new_paired_id, now_ts, epoch_id),
             )
             self._append_transition(
                 conn,
@@ -493,7 +584,83 @@ class DictEpochGateEngine:
             oe_nodes=tuple(matched.payload.get("oe_nodes") or ()),
             alias_edges=tuple(matched.payload.get("alias_edges") or ()),
             fitment_rules=tuple(matched.payload.get("fitment_rules") or ()),
+            paired_epoch_id=matched.paired_epoch_id,
         )
+
+    def resolve_rollout_pair(
+        self,
+        brand_scope: str,
+        channel: str = "garage_b2b",
+        as_of: str | None = None,
+    ) -> tuple[ActiveLexiconSnapshot, ActiveLexiconSnapshot] | None:
+        """Resolve the coexisting (baseline ACTIVE, canary CANARY) pair for store-level rollout.
+
+        Returns None when no paired canary is live at as_of; callers then fall back to the
+        single-epoch time-window resolution path.
+        """
+        scope = brand_scope.strip().upper()
+        as_of_dt = parse_iso_utc(as_of) if as_of else None
+        with self._db.readonly() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM lexicon_epochs
+                WHERE brand_scope = ? AND channel = ? AND status IN (?, ?)
+                ORDER BY effective_from ASC, epoch_id ASC
+                """,
+                (scope, channel, EpochStatus.ACTIVE.value, EpochStatus.CANARY.value),
+            ).fetchall()
+
+        records = [_row_to_epoch(row) for row in rows]
+
+        def _window_contains(rec: LexiconEpochRecord) -> bool:
+            if as_of_dt is None:
+                return True
+            start_dt = parse_iso_utc(rec.effective_from)
+            end_dt = parse_iso_utc(rec.effective_to) if rec.effective_to else None
+            return start_dt <= as_of_dt and (end_dt is None or as_of_dt < end_dt)
+
+        canary = next(
+            (
+                rec
+                for rec in records
+                if rec.status == EpochStatus.CANARY
+                and rec.paired_epoch_id
+                and _window_contains(rec)
+            ),
+            None,
+        )
+        if canary is None or not canary.paired_epoch_id:
+            return None
+        baseline = next(
+            (
+                rec
+                for rec in records
+                if rec.epoch_id == canary.paired_epoch_id
+                and rec.status == EpochStatus.ACTIVE
+                and _window_contains(rec)
+            ),
+            None,
+        )
+        if baseline is None:
+            return None
+
+        def _to_snapshot(rec: LexiconEpochRecord) -> ActiveLexiconSnapshot:
+            return ActiveLexiconSnapshot(
+                epoch_id=rec.epoch_id,
+                brand_scope=rec.brand_scope,
+                channel=rec.channel,
+                status=rec.status,
+                epoch_fingerprint=rec.epoch_fingerprint,
+                effective_from=rec.effective_from,
+                effective_to=rec.effective_to,
+                rollout_percent=rec.rollout_percent,
+                oe_nodes=tuple(rec.payload.get("oe_nodes") or ()),
+                alias_edges=tuple(rec.payload.get("alias_edges") or ()),
+                fitment_rules=tuple(rec.payload.get("fitment_rules") or ()),
+                paired_epoch_id=rec.paired_epoch_id,
+            )
+
+        return _to_snapshot(baseline), _to_snapshot(canary)
 
     def list_epochs(self, brand_scope: str | None = None, channel: str | None = None) -> list[LexiconEpochRecord]:
         clauses: list[str] = []

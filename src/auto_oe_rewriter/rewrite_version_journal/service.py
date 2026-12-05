@@ -12,7 +12,11 @@ from auto_oe_rewriter.rewrite_version_journal.contracts import (
     JournalExportResult,
     RewriteJournalReceipt,
 )
-from auto_oe_rewriter.rewrite_version_journal.journal_engine import RewriteVersionJournalEngine
+from auto_oe_rewriter.rewrite_version_journal.journal_engine import (
+    DEFAULT_MIN_DUAL_COVERAGE_RATE,
+    RewriteVersionJournalEngine,
+)
+from auto_oe_rewriter.store_rollout_router.contracts import StoreRoute
 
 
 class RewriteVersionJournalService:
@@ -27,8 +31,9 @@ class RewriteVersionJournalService:
         *,
         raw_query: str,
         compiled: CompiledRewriteTree,
+        route: StoreRoute | None = None,
     ) -> RewriteJournalReceipt:
-        return self._engine.append_receipt(raw_query=raw_query, compiled=compiled)
+        return self._engine.append_receipt(raw_query=raw_query, compiled=compiled, route=route)
 
     def get_receipt(self, receipt_id: str) -> RewriteJournalReceipt | None:
         return self._engine.fetch_receipt(receipt_id)
@@ -47,8 +52,14 @@ class RewriteVersionJournalService:
         self,
         baseline_epoch_id: str,
         canary_epoch_id: str,
+        *,
+        min_dual_coverage_rate: float = DEFAULT_MIN_DUAL_COVERAGE_RATE,
     ) -> EpochReconciliationReport:
-        return self._engine.reconcile_epochs(baseline_epoch_id, canary_epoch_id)
+        return self._engine.reconcile_epochs(
+            baseline_epoch_id,
+            canary_epoch_id,
+            min_dual_coverage_rate=min_dual_coverage_rate,
+        )
 
     def health_summary(self, epoch_id: str | None = None) -> dict[str, Any]:
         return self._engine.summarize_epoch_health(epoch_id=epoch_id)

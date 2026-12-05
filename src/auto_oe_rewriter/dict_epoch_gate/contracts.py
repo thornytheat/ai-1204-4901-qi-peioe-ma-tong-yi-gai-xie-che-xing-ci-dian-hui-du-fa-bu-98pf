@@ -43,6 +43,14 @@ class EpochValidationError(ValueError):
     """Raised when a lexicon epoch payload or time window is malformed."""
 
 
+class RolloutMonotonicityError(EpochValidationError):
+    """Raised when a canary rollout percentage is lowered (TRAP-56); rollback is the only path down."""
+
+
+class EpochPairingError(EpochValidationError):
+    """Raised when a canary declares a baseline pairing that cannot be honored for coexistence."""
+
+
 class EpochOverlapError(EpochValidationError):
     """Raised when a candidate epoch window overlaps an active or canary window (TRAP-25)."""
 
@@ -69,12 +77,14 @@ class LexiconEpochDraft:
     effective_to: str | None
     rollout_percent: int
     description: str
+    paired_epoch_id: str | None = None
     oe_nodes: tuple[dict[str, Any], ...] = ()
     alias_edges: tuple[dict[str, Any], ...] = ()
     fitment_rules: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LexiconEpochDraft":
+        paired = data.get("paired_epoch_id")
         return cls(
             epoch_id=str(data["epoch_id"]).strip(),
             brand_scope=str(data["brand_scope"]).strip().upper(),
@@ -83,6 +93,7 @@ class LexiconEpochDraft:
             effective_to=(str(data["effective_to"]).strip() if data.get("effective_to") else None),
             rollout_percent=int(data.get("rollout_percent", 100)),
             description=str(data.get("description", "")).strip(),
+            paired_epoch_id=(str(paired).strip() if paired else None),
             oe_nodes=tuple(data.get("oe_nodes") or ()),
             alias_edges=tuple(data.get("alias_edges") or ()),
             fitment_rules=tuple(data.get("fitment_rules") or ()),
@@ -109,6 +120,7 @@ class LexiconEpochRecord:
     status: EpochStatus
     epoch_fingerprint: str
     description: str
+    paired_epoch_id: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
@@ -124,6 +136,7 @@ class LexiconEpochRecord:
             "status": self.status.value,
             "epoch_fingerprint": self.epoch_fingerprint,
             "description": self.description,
+            "paired_epoch_id": self.paired_epoch_id,
             "oe_node_count": len(self.payload.get("oe_nodes") or ()),
             "alias_edge_count": len(self.payload.get("alias_edges") or ()),
             "fitment_rule_count": len(self.payload.get("fitment_rules") or ()),
@@ -147,6 +160,7 @@ class ActiveLexiconSnapshot:
     oe_nodes: tuple[dict[str, Any], ...]
     alias_edges: tuple[dict[str, Any], ...]
     fitment_rules: tuple[dict[str, Any], ...]
+    paired_epoch_id: str | None = None
 
     def to_header_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +172,7 @@ class ActiveLexiconSnapshot:
             "effective_from": self.effective_from,
             "effective_to": self.effective_to,
             "rollout_percent": self.rollout_percent,
+            "paired_epoch_id": self.paired_epoch_id,
         }
 
 

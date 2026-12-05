@@ -10,8 +10,10 @@ from auto_oe_rewriter.core import LedgerConfig, OeLedgerDB
 from auto_oe_rewriter.dict_epoch_gate import (
     DictEpochGateService,
     EpochOverlapError,
+    EpochPairingError,
     EpochStatus,
     EpochValidationError,
+    RolloutMonotonicityError,
 )
 
 
@@ -23,6 +25,7 @@ def _epoch_payload(
     brand_scope: str = "VAG",
     rollout_percent: int = 100,
     channel: str = "garage_b2b",
+    paired_epoch_id: str | None = None,
 ) -> dict:
     return {
         "epoch_id": epoch_id,
@@ -31,6 +34,7 @@ def _epoch_payload(
         "effective_from": effective_from,
         "effective_to": effective_to,
         "rollout_percent": rollout_percent,
+        "paired_epoch_id": paired_epoch_id,
         "description": f"Test epoch {epoch_id}",
         "oe_nodes": [
             {"oe_code": "06J115403Q", "tier": "OEM_CURRENT", "revision_date": "2023-09-01", "part_category": "OIL_FILTER"}
@@ -138,6 +142,119 @@ class TestDictEpochGate(unittest.TestCase):
             self.assertEqual(snap.epoch_id, "EP-PERSIST")
         finally:
             reopened_db.close()
+
+    def test_trap57_paired_canary_coexists_with_named_baseline_only(self) -> None:
+        """TRAP-57: explicitly paired canary overlaps its baseline; any other overlap stays rejected."""
+        self.gate.publish_from_dict(
+            _epoch_payload("EP-BASE", "2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z")
+        )
+        canary = self.gate.publish_from_dict(
+            _epoch_payload(
+                "EP-CANARY",
+                "2026-04-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                rollout_percent=30,
+                paired_epoch_id="EP-BASE",
+            )
+        )
+        self.assertEqual(canary.status, EpochStatus.CANARY)
+        self.assertEqual(canary.paired_epoch_id, "EP-BASE")
+
+        # A second canary cannot join the same scope even if it names the same baseline.
+        with self.assertRaises(EpochPairingError):
+            self.gate.publish_from_dict(
+                _epoch_payload(
+                    "EP-CANARY-2",
+                    "2026-05-01T00:00:00Z",
+                    "2027-01-01T00:00:00Z",
+                    rollout_percent=20,
+                    paired_epoch_id="EP-BASE",
+                )
+            )
+
+        # Unpaired overlapping epochs are still hard conflicts against both live epochs.
+        with self.assertRaises(EpochOverlapError) as ctx:
+            self.gate.publish_from_dict(
+                _epoch_payload("EP-ROGUE", "2026-05-15T00:00:00Z", "2026-08-15T00:00:00Z", rollout_percent=50)
+            )
+        self.assertEqual(
+            sorted(c.conflicting_epoch_id for c in ctx.exception.conflicts),
+            ["EP-BASE", "EP-CANARY"],
+        )
+
+        pair = self.gate.get_rollout_pair("VAG", as_of="2026-06-01T00:00:00Z")
+        self.assertIsNotNone(pair)
+        assert pair is not None
+        baseline_snap, canary_snap = pair
+        self.assertEqual(baseline_snap.epoch_id, "EP-BASE")
+        self.assertEqual(canary_snap.epoch_id, "EP-CANARY")
+        self.assertEqual(canary_snap.rollout_percent, 30)
+
+    def test_pairing_requires_live_active_baseline_and_real_overlap(self) -> None:
+        self.gate.publish_from_dict(
+            _epoch_payload("EP-BASE", "2026-01-01T00:00:00Z", "2026-07-01T00:00:00Z")
+        )
+        # Unknown baseline id.
+        with self.assertRaises(EpochPairingError):
+            self.gate.publish_from_dict(
+                _epoch_payload(
+                    "EP-C1",
+                    "2026-04-01T00:00:00Z",
+                    "2026-12-31T00:00:00Z",
+                    rollout_percent=30,
+                    paired_epoch_id="EP-GHOST",
+                )
+            )
+        # Abutting (non-overlapping) windows do not need and cannot claim pairing.
+        with self.assertRaises(EpochPairingError):
+            self.gate.publish_from_dict(
+                _epoch_payload(
+                    "EP-C2",
+                    "2026-07-01T00:00:00Z",
+                    "2027-01-01T00:00:00Z",
+                    rollout_percent=30,
+                    paired_epoch_id="EP-BASE",
+                )
+            )
+        # Full-rollout epochs cannot declare a pairing.
+        with self.assertRaises(EpochPairingError):
+            self.gate.publish_from_dict(
+                _epoch_payload(
+                    "EP-C3",
+                    "2026-04-01T00:00:00Z",
+                    "2026-12-31T00:00:00Z",
+                    rollout_percent=100,
+                    paired_epoch_id="EP-BASE",
+                )
+            )
+
+    def test_trap56_rollout_percent_is_monotonic_until_full_promotion(self) -> None:
+        """TRAP-56: canary percentage may only rise; reaching 100% dissolves the pairing."""
+        self.gate.publish_from_dict(
+            _epoch_payload("EP-BASE", "2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z")
+        )
+        self.gate.publish_from_dict(
+            _epoch_payload(
+                "EP-CANARY",
+                "2026-04-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                rollout_percent=20,
+                paired_epoch_id="EP-BASE",
+            )
+        )
+        held = self.gate.promote_epoch("EP-CANARY", rollout_percent=20)
+        self.assertEqual(held.rollout_percent, 20)
+        ramped = self.gate.promote_epoch("EP-CANARY", rollout_percent=55)
+        self.assertEqual(ramped.rollout_percent, 55)
+        self.assertEqual(ramped.paired_epoch_id, "EP-BASE")
+
+        with self.assertRaises(RolloutMonotonicityError):
+            self.gate.promote_epoch("EP-CANARY", rollout_percent=30)
+
+        full = self.gate.promote_epoch("EP-CANARY", rollout_percent=100)
+        self.assertEqual(full.status, EpochStatus.ACTIVE)
+        self.assertIsNone(full.paired_epoch_id)
+        self.assertIsNone(self.gate.get_rollout_pair("VAG"))
 
 
 if __name__ == "__main__":

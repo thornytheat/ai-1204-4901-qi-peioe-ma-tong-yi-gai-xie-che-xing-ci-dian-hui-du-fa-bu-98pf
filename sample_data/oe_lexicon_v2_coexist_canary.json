@@ -1,0 +1,102 @@
+{
+  "epoch_id": "EPOCH-VAG-2026Q2-COEXIST",
+  "brand_scope": "VAG",
+  "channel": "garage_b2b",
+  "effective_from": "2026-04-01T00:00:00Z",
+  "effective_to": "2027-01-01T00:00:00Z",
+  "rollout_percent": 30,
+  "description": "与基线显式配对共存的 30% 门店灰度词典（门店级分流，窗口受控重叠）",
+  "oe_nodes": [
+    {
+      "oe_code": "06H115561",
+      "tier": "LEGACY",
+      "revision_date": "2018-03-10",
+      "part_category": "OIL_FILTER"
+    },
+    {
+      "oe_code": "06H115561B",
+      "tier": "OES",
+      "revision_date": "2020-06-15",
+      "part_category": "OIL_FILTER"
+    },
+    {
+      "oe_code": "06J115403Q",
+      "tier": "OES",
+      "revision_date": "2023-09-01",
+      "part_category": "OIL_FILTER"
+    },
+    {
+      "oe_code": "06J115403T",
+      "tier": "OEM_CURRENT",
+      "revision_date": "2026-06-20",
+      "part_category": "OIL_FILTER"
+    },
+    {
+      "oe_code": "8W0698151AC",
+      "tier": "OES",
+      "revision_date": "2024-02-18",
+      "part_category": "BRAKE_PAD"
+    },
+    {
+      "oe_code": "8W0698151AF",
+      "tier": "OEM_CURRENT",
+      "revision_date": "2026-06-15",
+      "part_category": "BRAKE_PAD"
+    }
+  ],
+  "alias_edges": [
+    {
+      "source_oe": "06H115561",
+      "target_oe": "06H115561B",
+      "relation": "SUPERSEDED_BY",
+      "confidence": 0.96
+    },
+    {
+      "source_oe": "06H115561B",
+      "target_oe": "06J115403Q",
+      "relation": "SUPERSEDED_BY",
+      "confidence": 0.97
+    },
+    {
+      "source_oe": "06J115403Q",
+      "target_oe": "06J115403T",
+      "relation": "SUPERSEDED_BY",
+      "confidence": 0.99
+    },
+    {
+      "source_oe": "8W0698151AC",
+      "target_oe": "8W0698151AF",
+      "relation": "SUPERSEDED_BY",
+      "confidence": 0.98
+    }
+  ],
+  "fitment_rules": [
+    {
+      "rule_id": "FIT-VAG-EA888-CANARY-ALLOW",
+      "brand": "大众",
+      "series": "帕萨特",
+      "engine": "EA888",
+      "year_start": 2018,
+      "year_end": 2025,
+      "part_category": "OIL_FILTER",
+      "oe_code": "06J115403T",
+      "action": "ALLOW",
+      "priority": 45,
+      "base_logit": 3.1
+    },
+    {
+      "rule_id": "FIT-AUDI-A4L-CANARY-ALLOW",
+      "brand": "奥迪",
+      "series": "A4L",
+      "engine": null,
+      "year_start": 2019,
+      "year_end": 2025,
+      "part_category": "BRAKE_PAD",
+      "oe_code": "8W0698151AF",
+      "action": "ALLOW",
+      "priority": 45,
+      "base_logit": 3.0
+    }
+  ],
+  "paired_epoch_id": "EPOCH-VAG-2026Q1"
+}

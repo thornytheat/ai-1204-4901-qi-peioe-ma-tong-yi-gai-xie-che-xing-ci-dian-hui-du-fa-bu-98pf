@@ -77,6 +77,7 @@ class OeLedgerDB:
         status TEXT NOT NULL,
         epoch_fingerprint TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
+        paired_epoch_id TEXT,
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -113,6 +114,10 @@ class OeLedgerDB:
         canonical_oe_list_json TEXT NOT NULL,
         cache_hit INTEGER NOT NULL DEFAULT 0,
         degraded_empty_hit INTEGER NOT NULL DEFAULT 0,
+        store_id TEXT,
+        route_bucket INTEGER,
+        route_decision TEXT,
+        rollout_percent_at_route INTEGER,
         metrics_json TEXT NOT NULL,
         receipt_json TEXT NOT NULL,
         created_at TEXT NOT NULL
@@ -123,6 +128,24 @@ class OeLedgerDB:
 
     CREATE INDEX IF NOT EXISTS idx_rewrite_journal_query
         ON rewrite_journal (query_id, created_at);
+    """
+
+    # Additive, idempotent column migrations for ledger files created before M8 rollout routing.
+    COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+        ("lexicon_epochs", "paired_epoch_id", "TEXT"),
+        ("rewrite_journal", "store_id", "TEXT"),
+        ("rewrite_journal", "route_bucket", "INTEGER"),
+        ("rewrite_journal", "route_decision", "TEXT"),
+        ("rewrite_journal", "rollout_percent_at_route", "INTEGER"),
+    )
+
+    # Indexes that depend on columns introduced by the additive migrations above.
+    POST_MIGRATION_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_rewrite_journal_normalized
+        ON rewrite_journal (normalized_query, epoch_id);
+
+    CREATE INDEX IF NOT EXISTS idx_rewrite_journal_store_route
+        ON rewrite_journal (store_id, route_decision);
     """
 
     def __init__(self, config: LedgerConfig | str | Path) -> None:
@@ -158,13 +181,22 @@ class OeLedgerDB:
         return conn
 
     def initialize(self) -> None:
-        """Create schema tables and verify WAL mode for file-backed databases."""
+        """Create schema tables, apply additive migrations, and verify WAL mode for file DBs."""
         conn = self._open_connection()
         try:
             conn.executescript(self.SCHEMA_SQL)
+            self._apply_column_migrations(conn)
+            conn.executescript(self.POST_MIGRATION_INDEX_SQL)
         finally:
             if not self._is_memory:
                 conn.close()
+
+    def _apply_column_migrations(self, conn: sqlite3.Connection) -> None:
+        """Add columns introduced after the initial snapshot without dropping existing data."""
+        for table, column, column_type in self.COLUMN_MIGRATIONS:
+            existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
 
     @contextmanager
     def transaction(self, immediate: bool = False) -> Iterator[sqlite3.Connection]:

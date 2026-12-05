@@ -15,6 +15,7 @@ from auto_oe_rewriter.recall_query_compiler import (
     RewriteClause,
 )
 from auto_oe_rewriter.rewrite_version_journal import RewriteVersionJournalService
+from auto_oe_rewriter.store_rollout_router import RouteDecision, StoreRoute
 
 
 def _fake_compiled(
@@ -144,6 +145,94 @@ class TestRewriteVersionJournal(unittest.TestCase):
         report = self.journal.reconcile("EP-1", "EP-MISSING")
         self.assertEqual(report.shared_query_count, 0)
         self.assertEqual(report.avg_recall_delta, 0.0)
+
+    def _route(self, decision: RouteDecision) -> StoreRoute:
+        return StoreRoute(
+            store_id="SH-0001",
+            brand_scope="VAG",
+            channel="garage_b2b",
+            bucket=12 if decision == RouteDecision.CANARY else 77,
+            canary_rollout_percent=30,
+            decision=decision,
+            baseline_epoch_id="EP-BASE",
+            canary_epoch_id="EP-CANARY",
+            selected_epoch_id="EP-CANARY" if decision == RouteDecision.CANARY else "EP-BASE",
+            routing_salt="rollout|VAG|garage_b2b|EP-CANARY",
+        )
+
+    def test_receipt_freezes_store_route_evidence(self) -> None:
+        compiled = _fake_compiled(
+            query_id="Q-R1", epoch_id="EP-CANARY", epoch_fp="fp-c", canonical_oes=("OE-NEW",)
+        )
+        receipt = self.journal.record(
+            raw_query="帕萨特机滤", compiled=compiled, route=self._route(RouteDecision.CANARY)
+        )
+        self.assertEqual(receipt.store_id, "SH-0001")
+        self.assertEqual(receipt.route_decision, "CANARY")
+        self.assertEqual(receipt.route_bucket, 12)
+        self.assertEqual(receipt.rollout_percent_at_route, 30)
+        # Replay surfaces the routing columns for audit.
+        replayed = self.journal.replay(epoch_id="EP-CANARY")[0]
+        self.assertEqual(replayed["route_decision"], "CANARY")
+        self.assertEqual(replayed["store_id"], "SH-0001")
+        self.assertEqual(replayed["epoch_id"], "EP-CANARY")
+
+    def test_trap58_single_side_queries_are_coverage_gaps_not_zero_diff(self) -> None:
+        # Q-SHARED runs on both epochs; Q-GAP only on canary.
+        self.journal.record(
+            raw_query="shared term",
+            compiled=_fake_compiled(
+                query_id="Q-SHARED", epoch_id="EP-BASE", epoch_fp="fp-b", canonical_oes=("OE-1",), recall=0.5
+            ),
+            route=self._route(RouteDecision.BASELINE),
+        )
+        self.journal.record(
+            raw_query="shared term",
+            compiled=_fake_compiled(
+                query_id="Q-SHARED", epoch_id="EP-CANARY", epoch_fp="fp-c", canonical_oes=("OE-2",), recall=1.0
+            ),
+            route=self._route(RouteDecision.CANARY),
+        )
+        self.journal.record(
+            raw_query="canary only term",
+            compiled=_fake_compiled(
+                query_id="Q-GAP", epoch_id="EP-CANARY", epoch_fp="fp-c", canonical_oes=("OE-9",), recall=1.0
+            ),
+            route=self._route(RouteDecision.CANARY),
+        )
+
+        report = self.journal.reconcile("EP-BASE", "EP-CANARY", min_dual_coverage_rate=0.8)
+        # Only the dual-run normalized query enters the diff ledger.
+        self.assertEqual(report.shared_query_count, 1)
+        self.assertEqual(report.changed_oe_count, 1)
+        coverage = report.coverage
+        self.assertEqual(coverage.total_observed_queries, 2)
+        self.assertEqual(coverage.comparable_query_count, 1)
+        self.assertEqual(coverage.canary_only_count, 1)
+        self.assertEqual(coverage.baseline_only_count, 0)
+        self.assertEqual(coverage.dual_coverage_rate, 0.5)
+        self.assertFalse(coverage.coverage_sufficient)
+        self.assertTrue(coverage.notice.startswith("COVERAGE_INSUFFICIENT"))
+        gap = coverage.uncovered_queries[0]
+        self.assertEqual(gap.present_side, "CANARY")
+        self.assertEqual(gap.missing_epoch_id, "EP-BASE")
+        self.assertEqual(gap.normalized_query, "NORM Q-GAP")
+
+    def test_coverage_sufficient_when_dual_rate_meets_threshold(self) -> None:
+        for qid in ("Q-1", "Q-2", "Q-3", "Q-4", "Q-5"):
+            self.journal.record(
+                raw_query=qid,
+                compiled=_fake_compiled(query_id=qid, epoch_id="EP-BASE", epoch_fp="fp-b", canonical_oes=("OE-1",)),
+            )
+            self.journal.record(
+                raw_query=qid,
+                compiled=_fake_compiled(query_id=qid, epoch_id="EP-CANARY", epoch_fp="fp-c", canonical_oes=("OE-1",)),
+            )
+        report = self.journal.reconcile("EP-BASE", "EP-CANARY", min_dual_coverage_rate=0.8)
+        self.assertEqual(report.coverage.dual_coverage_rate, 1.0)
+        self.assertTrue(report.coverage.coverage_sufficient)
+        self.assertEqual(report.coverage.uncovered_queries, ())
+        self.assertEqual(report.changed_oe_count, 0)
 
     def test_health_summary_computes_cache_and_degraded_rates(self) -> None:
         self.journal.record(

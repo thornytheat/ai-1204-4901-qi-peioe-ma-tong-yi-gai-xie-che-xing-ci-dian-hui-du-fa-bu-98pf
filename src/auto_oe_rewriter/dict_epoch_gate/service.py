@@ -96,6 +96,15 @@ class DictEpochGateService:
     ) -> ActiveLexiconSnapshot | None:
         return self._engine.resolve_active_snapshot(brand_scope, channel=channel, as_of=as_of)
 
+    def get_rollout_pair(
+        self,
+        brand_scope: str,
+        channel: str = "garage_b2b",
+        as_of: str | None = None,
+    ) -> tuple[ActiveLexiconSnapshot, ActiveLexiconSnapshot] | None:
+        """Return (baseline, canary) snapshots when an explicitly paired canary is live."""
+        return self._engine.resolve_rollout_pair(brand_scope, channel=channel, as_of=as_of)
+
     def list_epochs(
         self,
         brand_scope: str | None = None,

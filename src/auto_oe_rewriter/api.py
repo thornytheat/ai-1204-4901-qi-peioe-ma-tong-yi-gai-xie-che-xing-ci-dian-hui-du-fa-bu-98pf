@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from auto_oe_rewriter.cli import OeRewriterRuntime
 from auto_oe_rewriter.dict_epoch_gate import EpochOverlapError, EpochValidationError
+from auto_oe_rewriter.store_rollout_router import StoreRouteError
 
 
 ROUTE_SPECS: tuple[dict[str, str], ...] = (
@@ -20,9 +21,11 @@ ROUTE_SPECS: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/epochs", "summary": "List lexicon epochs and transitions"},
     {"method": "POST", "path": "/api/epochs/publish", "summary": "Publish/activate a lexicon epoch with overlap guard"},
     {"method": "POST", "path": "/api/epochs/rollback", "summary": "Roll back a canary epoch and evict stale cache"},
+    {"method": "POST", "path": "/api/epochs/promote", "summary": "Promote a canary epoch (monotonic rollout percentage only)"},
+    {"method": "POST", "path": "/api/rollout/preview", "summary": "Preview deterministic store-to-version rollout assignments"},
     {"method": "POST", "path": "/api/rewrite", "summary": "Compile OE query rewrite tree and persist journal receipt"},
     {"method": "GET", "path": "/api/journal", "summary": "Replay persisted rewrite receipts and health summary"},
-    {"method": "POST", "path": "/api/journal/reconcile", "summary": "Reconcile baseline vs canary epoch receipts"},
+    {"method": "POST", "path": "/api/journal/reconcile", "summary": "Reconcile baseline vs canary receipts with explicit coverage gaps"},
 )
 
 
@@ -105,6 +108,46 @@ class OeRewriterApp:
             except EpochValidationError as exc:
                 return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
 
+        if verb == "POST" and path == "/api/epochs/promote":
+            epoch_id = str(body.get("epoch_id", "")).strip()
+            if not epoch_id:
+                return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "epoch_id is required"}
+            raw_pct = body.get("rollout_percent")
+            rollout_percent = int(raw_pct) if raw_pct is not None else None
+            reason = str(body.get("reason", "api_promote"))
+            try:
+                record = self.runtime.epoch_gate.promote_epoch(
+                    epoch_id,
+                    rollout_percent=rollout_percent,
+                    reason=reason,
+                )
+                return int(HTTPStatus.OK), {"ok": True, "epoch": record.to_summary_dict()}
+            except EpochOverlapError as exc:
+                return int(HTTPStatus.CONFLICT), {"ok": False, **exc.to_dict()}
+            except (EpochValidationError, ValueError) as exc:
+                return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
+
+        if verb == "POST" and path == "/api/rollout/preview":
+            store_ids = body.get("store_ids")
+            if not isinstance(store_ids, list) or not store_ids:
+                return int(HTTPStatus.BAD_REQUEST), {
+                    "ok": False,
+                    "error": "store_ids must be a non-empty list of repair-store identifiers",
+                }
+            brand_scope = str(body.get("brand_scope", "VAG"))
+            channel = str(body.get("channel", "garage_b2b"))
+            as_of = body.get("as_of")
+            try:
+                routes = self.runtime.preview_route(
+                    store_ids=[str(item) for item in store_ids],
+                    brand_scope=brand_scope,
+                    channel=channel,
+                    as_of=(str(as_of) if as_of else None),
+                )
+                return int(HTTPStatus.OK), {"ok": True, "routes": routes}
+            except StoreRouteError as exc:
+                return int(HTTPStatus.CONFLICT), {"ok": False, "error": str(exc)}
+
         if verb == "POST" and path == "/api/rewrite":
             raw_query = body.get("raw_query")
             if not isinstance(raw_query, str):
@@ -113,6 +156,7 @@ class OeRewriterApp:
             brand_scope = str(body.get("brand_scope", "VAG"))
             channel = str(body.get("channel", "garage_b2b"))
             as_of = body.get("as_of")
+            store_id = body.get("store_id")
             relevant = body.get("relevant_oe_codes") or ()
             extra_logits = body.get("extra_raw_logits")
             try:
@@ -122,10 +166,13 @@ class OeRewriterApp:
                     brand_scope=brand_scope,
                     channel=channel,
                     as_of=(str(as_of) if as_of else None),
+                    store_id=(str(store_id).strip() if store_id is not None else None),
                     relevant_oe_codes=relevant,
                     extra_raw_logits=extra_logits,
                 )
                 return int(HTTPStatus.OK), {"ok": True, **res}
+            except StoreRouteError as exc:
+                return int(HTTPStatus.CONFLICT), {"ok": False, "error": str(exc)}
             except EpochValidationError as exc:
                 return int(HTTPStatus.NOT_FOUND), {"ok": False, "error": str(exc)}
 
@@ -150,7 +197,13 @@ class OeRewriterApp:
                     "ok": False,
                     "error": "baseline_epoch_id and canary_epoch_id are required",
                 }
-            report = self.runtime.journal.reconcile(baseline_id, canary_id)
+            try:
+                min_rate = float(body.get("min_dual_coverage_rate", 0.8))
+            except (TypeError, ValueError):
+                return int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "min_dual_coverage_rate must be numeric"}
+            report = self.runtime.journal.reconcile(
+                baseline_id, canary_id, min_dual_coverage_rate=min_rate
+            )
             return int(HTTPStatus.OK), {"ok": True, "reconciliation": report.to_dict()}
 
         return int(HTTPStatus.NOT_FOUND), {
